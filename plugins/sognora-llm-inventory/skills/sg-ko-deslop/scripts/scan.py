@@ -31,6 +31,9 @@ TEXT_EXT = ('.md', '.markdown', '.mdx', '.txt')
 SUPPORTED = TEXT_EXT + ('.html', '.htm', '.tsx', '.jsx', '.ts', '.js', '.json', '.pdf', '.srt', '.vtt')
 # 받침이 ㄴ인 글자 전부. 관형형 어미(물은·따지는·나온·했던)는 모두 이 받침으로 끝난다
 NIEUN_FINAL = ''.join(chr(c) for c in range(0xAC00, 0xD7A4) if (c - 0xAC00) % 28 == 4)
+# 받침이 ㅂ인 글자(합·춥·둡·웁·됩·뀝 …). 「지웁니다」 「분리합니다」 같은 현재형 서술의 표지다.
+# 계사 「입니다」, 「있습니다·했습니다」의 「습」, 「~할 겁니다」의 「겁」은 동작 서술이 아니라 뺀다
+BIEUP_FINAL = ''.join(chr(c) for c in range(0xAC00, 0xD7A4) if (c - 0xAC00) % 28 == 17 and chr(c) not in '입습겁')
 
 # id, 이름, 정규식, 장르별 심각도, 어디(any|title|body)
 # 심각도 글자는 GENRES 순서다: R=🔴 Y=🟡 W=⚪ -=안 봄
@@ -93,6 +96,8 @@ RULES = [
      r'(?<![가-힣])(?:더하기|빼기|더함|뺌)(?![가-힣])|지워(?:졌|진|짐)|지웠'
      r'|\d+\s*개\s*고름|(?<![가-힣])다시\s*보이기(?![가-힣])',
      '----Y---', 'any'),
+    ('P18', '합니다체로 섞인 안내', None, '----R---', 'body'),
+    ('P19', '주제 조사 뒤 속성 목적어', None, '----Y---', 'body'),
     # ── 보고(B): 에이전트 작업 보고·채팅 답변에서 사용자가 짚은 것 ──
     ('B1', '성실함 예고',
      r'넘기지\s*않고[^.!?\n]*|직접\s*(?:확인|비교|열어|살펴)\S*(?:게요|겠습니다)|빈틈부터|꼼꼼(?:히|하게)',
@@ -193,6 +198,38 @@ LIST_ITEM = re.compile(r'^(?:[-*+•▪]|\d+[.)]|[①-⑳])\s+')
 UI_KEY = re.compile(r'(?i)confirm|error|invalid|forbidden|denied|fail|wrong|toolong|toolarge|need|required|^errors'
                     r'|missing|unavailable|done|created|updated|deleted|saved|applied|enabled|disabled|changed'
                     r'|rolledback|lock|blocked|rejected')
+# P18: 현재형으로 끝나는 동작 서술. 「보입니다·쓰입니다」는 낱말로 떨어져 있을 때만 본다(「정보입니다」는 계사)
+P18_ENDING = re.compile(
+    r'(?:[' + BIEUP_FINAL + r']니다'
+    r'|(?<![가-힣])(?:보|쓰|붙|높|움직)입니다'
+    r'|(?:않|받|찾|남|읽|닫|묶|넣|놓|막|잡|담|맡|덮|섞|얻)습니다)[.!]?[)\]”’"\']*$')
+# P18에서 남기는 말: 인사, 요구·금지, 현재형으로 쓴 오류·검증 문구, 동작이 아니라 상태를 말하는 형용사(「너무 큽니다」 「다릅니다」)
+P18_KEEP = re.compile(
+    r'(?:감사|환영|죄송|축하|사과)(?:드립|합)니다'
+    r'|필요합니다|바랍니다|부탁드립니다|[가-힣]야\s*(?:합|됩)니다|안\s*됩니다'
+    r'|(?:일치|지원|존재|해당)하지\s*않습니다|(?:올바르|유효하|허용되|확인되)지\s*않습니다|지\s*못합니다'
+    r'|너무\s*[가-힣]+니다|(?<![가-힣])(?:큽|깁|멉)니다|(?:다릅|빠릅|느립|비쌉)니다|부족합니다|불가능합니다')
+# P18은 말투가 섞였을 때만 본다. 그 파일의 문구를 합니다체 / 해요체 평서 / 명사형 종결(「불러오지 못함」 「저장됨」)로 세어
+# 합니다체가 더 적을 때다(개수 비교, 임계 없음). 부탁·물음(「~세요」 「~까요」)은 합니다체 화면에도 쓰여 세지 않는다
+VOICE_FORMAL = re.compile(r'니다[.!]?[)\]”’"\']*$')
+VOICE_HAEYO = re.compile(r'[가-힣]요[.!]?[)\]”’"\']*$')
+VOICE_NOT_HAEYO = re.compile(r'(?:세|까|나|가|죠|필|개|수|주|중)요[.!]?[)\]”’"\']*$')
+VOICE_NOMINAL = re.compile(r'\s\S*(?:됨|못함|없음|있음|않음|만듦|[가-힣]짐|[했었았]음)[.]?$')
+# P1: 화면에서 조작을 사용자에게 직접 알리는 말(「누르세요」 「고르면」)은 정상이라 ⚪로 낮춘다. 빈 권유는 화면에서도 🟡다
+P1_INVITE = re.compile(r'살펴보세요|확인해\s*보세요|둘러보|해\s*보(?:세요|기)|떠올려\s*보')
+# P19: 「창문은 모양을 맞춰요.」처럼 주제 조사 바로 뒤에 그 대상의 속성이 목적어로 오고 서술어로 끝나는 문장.
+# 정의: 속성으로 보는 낱말. 사용자가 짚은 「모양」과 같은 자리에 오는 말만 넣었다. 목록 밖의 말은 읽어서 본다
+P19_ATTR = '모양|색|색깔|색상|크기|이름|위치|순서|내용|값|상태|높이|너비|폭|간격|방향|개수|비율|두께|굵기|길이|형태|종류|배치|구성'
+P19 = re.compile(r'(?<![가-힣])([가-힣]+)([은는])\s+(?:' + P19_ATTR + r')[을를]\s+[가-힣]+[.!?]?$')
+# 주제가 사람이면 그 사람이 하는 일이라 자연스럽다(「회원은 이름을 바꿉니다」)
+P19_AGENT = re.compile(r'(?:저|나|우리|누구|회원|사용자|이용자|관리자|담당자|운영자|고객|회사|팀장|팀원|학습자|교수자|학생)$')
+# 형태소 분석기가 없을 때 거르는 꾸밈꼴(「같은 값을」 「넣은 값을」). 조사 「은」이 아니다
+P19_ADNOMINAL = re.compile(r'(?:같|작|많|적|좋|높|낮|넓|좁|깊|짧|굵|얇|밝|넣|받|찾|남|맞|않|묶|닫|읽|담|잡|막|놓|쌓|얻|섞|덮|싶)$')
+# 정의: 안내 자리로 보는 키 낱말(guide · guideEmpty · refineHint · helperText · tooltip …). 단추 옆·겹창 안에서 쓰는 법을 알려 주는 문구가 놓인다.
+# 페이지 설명(description)·확인 창 본문(body)·약관 문단(배열 항목)은 여기 들지 않아 P7(🟡)로만 본다
+HINT_WORDS = {'guide', 'guides', 'hint', 'hints', 'help', 'helper', 'tip', 'tips', 'tooltip'}
+# 코드에서 문자열 바로 앞의 키(`guide: "…"`, `hint="…"`, `guide: (n: number) => \`…\``)
+CODE_KEY = re.compile(r'([A-Za-z_$][\w$]*)["\']?\s*[:=]\s*(?:\([^()]*\)\s*=>\s*\(?\s*)?$')
 # 정의: 이 길이를 넘는 「~니다」 문장을 화면 설명문으로 본다. 「저장했습니다」 같은 짧은 알림과 가르는 값이다
 P7_EXPLAIN_LEN = 15
 # 정의: 이 길이(공백 포함, 링크·해시태그 제외)를 넘는 줄을 한 줄 반응이 아니라 설명으로 본다.
@@ -258,13 +295,31 @@ def units_html(text):
             yield i, body, False, None
 
 
+def key_tag(path, key):
+    """메시지 키로 쓰임을 짐작한다. 알림·오류·확인이면 'notice', 안내 자리면 'hint'. key는 대소문자를 바꾸지 않은 마지막 키다."""
+    if UI_KEY.search(path):
+        return 'notice'
+    if any(w.lower() in HINT_WORDS for w in re.findall(r'[A-Za-z][a-z]*', key)):
+        return 'hint'
+    return None
+
+
+def code_tag(before, prev):
+    """코드의 문자열은 같은 줄 바로 앞(값이 다음 줄로 넘어갔으면 윗줄 끝)의 키로 본다. 키가 없는 배열 항목·인자는 None."""
+    k = CODE_KEY.search(before) or (not before.strip() and CODE_KEY.search(prev))
+    return key_tag(k.group(1), k.group(1)) if k else None
+
+
 def units_code(text):
     text = re.sub(r'/\*.*?\*/', lambda m: '\n' * m.group(0).count('\n'), text, flags=re.S)
+    prev = ''
     for i, line in enumerate(text.splitlines(), 1):
         line = re.sub(r'(^|\s)//.*', '', line)
         for m in re.finditer(r'"([^"\n]*[가-힣][^"\n]*)"|\'([^\'\n]*[가-힣][^\'\n]*)\'|`([^`\n]*[가-힣][^`\n]*)`|>([^<>{}\n]*[가-힣][^<>{}\n]*)<', line):
             s = next(g for g in m.groups() if g)
-            yield i, s.strip(), False, None
+            yield i, s.strip(), False, None if m.group(4) else code_tag(line[:m.start()], prev)
+        if line.strip():
+            prev = line.rstrip()
 
 
 def units_json(text):
@@ -289,8 +344,10 @@ def units_json(text):
             continue
         enc = json.dumps(v, ensure_ascii=False)
         i = next((n for n, l in enumerate(lines, 1) if enc in l), 0)
-        leaf = path.rsplit('.', 1)[-1].lower()
-        yield i, v, leaf in ('title', 'heading', 'h1') or leaf.endswith('title'), 'notice' if UI_KEY.search(path) else None
+        key = path.rsplit('.', 1)[-1]
+        leaf = key.lower()
+        # 안내 자리는 낱말 경계로 가른다(refineHint → refine·Hint). 소문자로 바꾼 leaf를 넘기면 경계가 사라진다
+        yield i, v, leaf in ('title', 'heading', 'h1') or leaf.endswith('title'), key_tag(path, key)
 
 
 def units_pdf(path):
@@ -364,9 +421,54 @@ def p16_label(text):
     return None
 
 
-def scan_file(path, genre, style=False):
+def p18_guide(text):
+    """화면·도구가 하는 일을 현재형 「~합니다」로 푼 문장을 돌려준다. 한 낱말짜리와 알림·오류·인사는 넘긴다."""
+    for sent in re.split(r'(?<=[.!?])\s+', text.strip()):
+        sent = sent.strip()
+        if ' ' in sent and P18_ENDING.search(sent) and not UI_NOTICE.search(sent) and not P18_KEEP.search(sent):
+            return sent
+    return None
+
+
+def p19_particle(text):
+    """「창문은 모양을 맞춰요」처럼 「~의 ~를」로 읽히는지 볼 문장 끝을 돌려준다. 판정이 아니라 볼 곳이다."""
+    for sent in re.split(r'(?<=[.!?])\s+', text.strip()):
+        sent = sent.strip()
+        m = P19.search(sent)
+        if not m or P19_AGENT.search(m.group(1)):
+            continue
+        kiwi = readaloud.tagger()
+        if kiwi is None:
+            # 분석기가 없으면 받침 뒤 「은」만 본다. 「보는 위치를」 같은 「는」은 조사인지 꾸밈꼴인지 가르지 못한다
+            if m.group(2) == '는' or P19_ADNOMINAL.search(m.group(1)):
+                continue
+        elif not any(t.tag == 'JX' and t.start == m.start(2) for t in kiwi.tokenize(sent)):
+            continue
+        return m.group(0)
+    return None
+
+
+def formal_is_minority(rows):
+    """이 파일에서 합니다체 문구가 해요체 평서·명사형 종결 문구보다 적은가(P18: 말투가 섞였는지)."""
+    formal = other = 0
+    for _, s, is_title, _ in rows:
+        t = s.strip()
+        if is_title:
+            continue
+        if VOICE_FORMAL.search(t):
+            formal += 1
+        elif (VOICE_HAEYO.search(t) and not VOICE_NOT_HAEYO.search(t)) or VOICE_NOMINAL.search(t):
+            other += 1
+    return formal < other
+
+
+def scan_file(path, genre, style=False, explicit=True):
     hits = []
+    # 붙여 넣은 화면 문구(.md·.txt)는 키가 없어, 파일을 직접 넘겼을 때 줄마다 안내 자리로 본다.
+    # 폴더를 훑다 만난 글 파일(README 같은 설명서)은 화면 문구가 아닐 수 있어 P18로 보지 않는다
+    pasted = explicit and os.path.splitext(path)[1].lower() in TEXT_EXT
     rows = list(comment_lines(units(path)) if genre == '댓글' else units(path))
+    mixed_voice = genre == '화면' and formal_is_minority(rows)
     if genre == '대본':
         rows = [row for row in rows if not re.match(r'^\s*(?:[-*+]\s*)?(?:그림|카드|뉴스|인용|실사)\s*[:：]', row[1])]
 
@@ -377,15 +479,26 @@ def scan_file(path, genre, style=False):
             if not level or (where == 'title' and not is_title) or (where == 'body' and is_title):
                 continue
             if rid == 'P3':
-                if TITLE_SENTENCE.search(s) and not GREETING.match(s) and not (genre == '화면' and (tag or UI_NOTICE.search(s.strip()))):
+                if TITLE_SENTENCE.search(s) and not GREETING.match(s) and not (genre == '화면' and (tag == 'notice' or UI_NOTICE.search(s.strip()))):
                     hits.append((loc, level, rid, name, s, s))
                 continue
             if rid == 'P7':
                 t = s.strip()
-                if tag or UI_NOTICE.search(t):
+                if tag == 'notice' or UI_NOTICE.search(t):
                     continue
-                if (len(t) > P7_EXPLAIN_LEN and re.search(r'니다[.]?$', t)) or re.search(r'[하으]면\s.*니다', t) or '해 주세요' in t:
+                # 「~해 주세요」만으로는 잡지 않는다. 사용자에게 직접 하는 부탁은 화면이 자기를 해설하는 말이 아니다
+                if (len(t) > P7_EXPLAIN_LEN and re.search(r'니다[.]?$', t)) or re.search(r'[하으]면\s.*니다', t):
                     hits.append((loc, level, rid, name, t, t))
+                continue
+            if rid == 'P18':
+                frag = p18_guide(s) if mixed_voice and (tag == 'hint' or (pasted and tag is None)) else None
+                if frag:
+                    hits.append((loc, level, rid, name, frag, s))
+                continue
+            if rid == 'P19':
+                frag = p19_particle(s)
+                if frag:
+                    hits.append((loc, level, rid, name, frag, s))
                 continue
             if rid == 'P16':
                 frag = p16_label(s)
@@ -415,6 +528,8 @@ def scan_file(path, genre, style=False):
                 if rid == 'G-C11' and m.group(0)[:-2].endswith(NOUN_GO):
                     continue
                 lv = level
+                if rid == 'P1' and genre == '화면' and not P1_INVITE.match(m.group(0)):
+                    lv = '⚪'
                 if is_title and where == 'any' and genre in ESCALATE_TITLE and lv != '🔴' and rid != 'P17':
                     lv = '🔴' if lv == '🟡' else '🟡'
                 hits.append((loc, lv, rid, name, m.group(0), s))
@@ -523,7 +638,7 @@ def cmd_scan(args):
             unscanned.append((path, '지원하지 않는 형식'))
             continue
         genre = args.genre or guess_genre(path)
-        hits = [h for h in scan_file(path, genre, args.style)
+        hits = [h for h in scan_file(path, genre, args.style, explicit)
                 if RANK[h[1]] <= max_rank and (not only or h[2] in only)]
         for h in hits:
             total[h[1]] += 1

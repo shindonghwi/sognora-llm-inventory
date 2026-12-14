@@ -65,6 +65,47 @@ class ScreenLabelFallback(unittest.TestCase):
             self.assertEqual(matches, ['보이는 칩', '숨긴 칩', '10MB 넘는 사진'])
 
 
+class ScreenGuide(unittest.TestCase):
+    """화면 안내(P18)·조사(P19)와 게이트. 필요한 안내를 사용자에게 직접 말하게 고친 것은 통과해야 한다."""
+    BEFORE = '세로 줄마다 같은 모양의 창으로 맞춥니다.\n'
+
+    def gate(self, before, after):
+        with tempfile.TemporaryDirectory() as tmp:
+            return run('gate', write(tmp, 'b.md', before), write(tmp, 'a.md', after), '--genre', '화면')
+
+    def test_direct_instruction_passes_gate(self):
+        r = self.gate('필요 없는 창을 눌러서 지우거나 붓으로 지웁니다.\n', '지울 창문을 눌러 주세요. 넓은 곳은 붓으로 칠해 주세요.\n')
+        self.assertEqual(r.returncode, 0, r.stdout)
+
+    def test_new_particle_slip_fails_gate(self):
+        r = self.gate(self.BEFORE, '같은 세로줄에 있는 창문은 모양을 맞춰요.\n')
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn('P19', r.stdout)
+        self.assertEqual(self.gate(self.BEFORE, '같은 세로줄에 있는 창문의 모양을 맞춰요.\n').returncode, 0)
+
+    def test_folder_walk_reads_message_keys_not_documents(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            write(tmp, 'README.md', '사진을 올리면 건물을 찾아요.\n결과는 목록에 저장돼요.\n왼쪽 단추로 사진을 올리고 건물을 분리합니다.\n')
+            write(tmp, 'ko.json', json.dumps({'guide': '필요 없는 창을 붓으로 지웁니다.', 'loadFailed': '그림을 불러오지 못함',
+                                              'stored': '측벽 목록에 저장됨'}, ensure_ascii=False))
+            r = run(tmp, '--genre', '화면', '--rule', 'P18', '--json')
+            self.assertEqual(r.returncode, 1, r.stderr)
+            hits = [(os.path.basename(f['path']), h['rule']) for f in json.loads(r.stdout)['files'] for h in f['hits']]
+            self.assertEqual(hits, [('ko.json', 'P18')])
+            r = run(os.path.join(tmp, 'README.md'), '--genre', '화면', '--rule', 'P18', '--json')
+            self.assertEqual(r.returncode, 1, r.stderr)
+
+    def test_particle_check_without_kiwi(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = write(tmp, 'screen.json', json.dumps({
+                'a': '같은 세로줄에 있는 창문은 모양을 맞춰요.', 'b': '아래 표에도 같은 값을 적습니다.',
+                'c': '레이어는 이름을 바꿔요.'}, ensure_ascii=False))
+            r = subprocess.run([sys.executable, '-S', SCAN, path, '--genre', '화면', '--json'], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            matches = [h['match'] for h in json.loads(r.stdout)['files'][0]['hits'] if h['rule'] == 'P19']
+            self.assertEqual(matches, ['창문은 모양을 맞춰요.'])
+
+
 class StyleChecks(unittest.TestCase):
     def scan(self, text, *options):
         with tempfile.TemporaryDirectory() as tmp:
