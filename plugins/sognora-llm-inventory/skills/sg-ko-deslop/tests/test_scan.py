@@ -176,6 +176,18 @@ class ExitCodes(unittest.TestCase):
 
 
 class GenreGuess(unittest.TestCase):
+    def test_proposal_lead_with_inline_markup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            heading = '<h1>화상수업 입장 장애 대응</h1>\n'
+            diagram = '<h2>학생 화면에 따른 점검 순서</h2>\n<p>수업 목록에 오늘 수업이 보이는가?</p>\n'
+            original = '<p>학생이 마지막으로 본 <strong>화면</strong>부터 점검합니다.</p>\n'
+            path = write(tmp, '제안서.html', heading + original + diagram)
+            result = run(path, '--json')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            file = json.loads(result.stdout)['files'][0]
+            self.assertEqual(file['genre'], '제안서')
+            self.assertEqual([(hit['loc'], hit['rule']) for hit in file['hits']], [('2', 'P20')])
+
     def guess(self, rel, text='본문입니다.\n'):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, rel)
