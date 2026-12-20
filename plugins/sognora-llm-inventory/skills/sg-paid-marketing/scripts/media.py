@@ -14,34 +14,54 @@ def run(*args):
     return subprocess.check_output(args)
 
 
-def inspect(path):
-    info = json.loads(run("ffprobe", "-v", "error", "-show_streams", "-show_format",
-                          "-of", "json", path))
-    video = next(s for s in info["streams"] if s["codec_type"] == "video")
-    audio = next((s for s in info["streams"] if s["codec_type"] == "audio"), {})
-    fmt = info["format"]
-    rate = video["avg_frame_rate"]
-    facts = dict(width=video["width"], height=video["height"],
-                 fps=float(Fraction(rate)) if rate != "0/0" else None,
-                 duration=float(fmt["duration"]), bytes=int(fmt["size"]),
-                 video=video["codec_name"], audio=audio.get("codec_name"),
-                 pixel_format=video.get("pix_fmt"), format=fmt["format_name"])
-    return facts, video, audio
-
-
-def analyze(path, out, facts, video, audio):
+def frame_times(path, fps):
     frames = json.loads(run("ffprobe", "-v", "error", "-select_streams", "v:0",
                             "-show_frames", "-show_entries",
                             "frame=best_effort_timestamp_time,duration_time",
                             "-of", "json", path))["frames"]
+    if not frames or any("best_effort_timestamp_time" not in f for f in frames):
+        sys.exit("Expected video frames with presentation timestamps")
     pts = [float(f["best_effort_timestamp_time"]) for f in frames]
-    pts.append(pts[-1] + float(frames[-1].get("duration_time") or
-                                1 / (facts["fps"] or 1)))
+    last = float(frames[-1].get("duration_time") or 0)
+    if last <= 0:
+        last = pts[-1] - pts[-2] if len(pts) > 1 else 0
+    if last <= 0:
+        if not fps:
+            sys.exit("Cannot determine duration of final frame")
+        last = 1 / fps
+    return pts + [pts[-1] + last]
+
+
+def inspect(path, *, need_frames=False):
+    info = json.loads(run("ffprobe", "-v", "error", "-show_streams", "-show_format",
+                          "-of", "json", path))
+    video = next((s for s in info["streams"] if s["codec_type"] == "video"), None)
+    if not video:
+        sys.exit("No video stream")
+    audio = next((s for s in info["streams"] if s["codec_type"] == "audio"), {})
+    fmt = info["format"]
+    rate = video["avg_frame_rate"]
+    fps = float(Fraction(rate)) if rate != "0/0" else None
+    duration = float(fmt.get("duration") or 0)
+    missing_duration = not math.isfinite(duration) or duration <= 0
+    pts = frame_times(path, fps) if need_frames or missing_duration else None
+    facts = dict(width=video["width"], height=video["height"], fps=fps,
+                 duration=round(pts[-1]-pts[0], 6) if missing_duration else duration,
+                 bytes=int(fmt["size"]),
+                 video=video["codec_name"], audio=audio.get("codec_name"),
+                 pixel_format=video.get("pix_fmt"), format=fmt["format_name"])
+    if missing_duration:
+        facts["duration_source"] = "video_timestamps"
+    return facts, pts, audio
+
+
+def analyze(path, out, facts, pts, audio):
+    frame_count = len(pts) - 1
     cmd = ["ffmpeg", "-v", "error", "-nostdin", "-i", path]
     raw = run(*cmd, "-map", "0:v:0", "-vf", "scale=96:64,format=gray",
               "-fps_mode", "passthrough", "-f", "rawvideo", "-")
     size = 96 * 64
-    if len(raw) != size * len(frames):
+    if len(raw) != size * frame_count:
         sys.exit("Decoded frames and timestamps differ")
     samples = array.array("h")
     if audio:
@@ -69,7 +89,7 @@ def analyze(path, out, facts, video, audio):
     run(*cmd, "-map", "0:v:0", "-vf",
         "setpts=PTS-STARTPTS,fps=2:round=up,scale=180:240:force_original_aspect_ratio=decrease,"
         "pad=180:240:(ow-iw)/2:(oh-ih)/2,tile=5x4", "-q:v", "2", out/"sheet-%03d.jpg")
-    facts["frames"] = len(frames)
+    facts["frames"] = frame_count
     (out/"facts.json").write_text(json.dumps(facts, indent=2))
 
 
@@ -103,9 +123,9 @@ if __name__ == "__main__":
     group.add_argument("--check", type=Path)
     args = parser.parse_args()
     path = args.clip.resolve(strict=True)
-    facts, video, audio = inspect(path)
+    facts, pts, audio = inspect(path, need_frames=bool(args.analyze))
     if args.analyze:
-        analyze(path, args.analyze, facts, video, audio)
+        analyze(path, args.analyze, facts, pts, audio)
     print(json.dumps(facts))
     if args.check:
         sys.exit(check(facts, json.loads(args.check.read_text())))
