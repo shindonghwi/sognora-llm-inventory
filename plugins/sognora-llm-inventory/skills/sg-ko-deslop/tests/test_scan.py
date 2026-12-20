@@ -47,6 +47,17 @@ class Cases(unittest.TestCase):
                     self.assertNotIn(rule, worst, f'{rule}: {hits}')
 
 
+class Resume(unittest.TestCase):
+    def test_resume_guess_and_fact_gate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            before = write(tmp, '경력기술서.md', 'API 5개 구축')
+            after = write(tmp, '이력서.md', 'API 구축')
+            result = json.loads(run(before, '--json').stdout)['files'][0]
+            self.assertEqual(result['genre'], '이력서')
+            self.assertIn('P21', [hit['rule'] for hit in result['hits']])
+            self.assertEqual(run('gate', before, after).returncode, 1)
+
+
 class ScreenLabelFallback(unittest.TestCase):
     def test_screen_title_stays_yellow(self):
         with tempfile.TemporaryDirectory() as tmp:
