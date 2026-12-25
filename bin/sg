@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# sg — 이 무기고의 단일 진입점. 사람은 스킬 이름만 부른다(/sg-web-replicate …). 이 CLI는 스킬이 자기 계기를 찾을 때와 레포를 고칠 때만 쓴다.
+# sg — 이 무기고의 단일 진입점. 사람은 스킬 이름만 부른다(/sg-lang-deslop …). 이 CLI는 스킬이 자기 계기를 찾을 때와 레포를 고칠 때만 쓴다.
 set -euo pipefail
 
-# ── 스킬 위치 해석 — 레포·심링크·플러그인 캐시 어디서 돌려도 같게. 기준 스킬은 sg-web-replicate ──
-ANCHOR="sg-web-replicate"
+# ── 스킬 위치 해석 — 레포·심링크·플러그인 캐시 어디서 돌려도 같게. 기준 스킬은 sg-lang-deslop ──
+ANCHOR="sg-lang-deslop"
 resolve_skills() {
   [ -n "${SG_HOME:-}" ] && [ -d "$SG_HOME" ] && { echo "$SG_HOME"; return; }
   local here repo
