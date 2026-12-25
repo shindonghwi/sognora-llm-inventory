@@ -89,7 +89,8 @@ async function hashTree(dir) {
 }
 async function walk(dir, out, base = dir) {
   for (const entry of await readdir(dir, { withFileTypes: true })) {
-    if (entry.name === ".DS_Store") continue;
+    // __pycache__는 설치된 검사기를 쓰기만 해도 바뀐다(사고: 2026-12-26, 내용이 같은데 지문 불일치로 나옴)
+    if (entry.name === ".DS_Store" || entry.name === "__pycache__") continue;
     const path = join(dir, entry.name);
     if (entry.isDirectory()) await walk(path, out, base);
     else out.push(relative(base, path));
