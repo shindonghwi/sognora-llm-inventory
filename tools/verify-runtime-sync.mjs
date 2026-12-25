@@ -23,8 +23,9 @@ try {
   claude = JSON.parse(execFileSync("claude", ["plugin", "list", "--json"], { encoding: "utf8" }))
     .find((item) => item.id === pluginId && item.scope === "user");
 } catch (error) { failures.push(`Claude 설치 목록 확인 실패: ${error.message}`); }
+// 마켓플레이스를 좁힌다. 전체 목록은 외부 응답을 기다리다 2분 넘게 끝나지 않았다(사고: 2026-12-26).
 try {
-  codex = JSON.parse(execFileSync("codex", ["plugin", "list", "--json"], { encoding: "utf8" })).installed
+  codex = JSON.parse(execFileSync("codex", ["plugin", "list", "--json", "--marketplace", "sognora-llm-inventory"], { encoding: "utf8", timeout: 60_000 })).installed
     .find((item) => item.pluginId === pluginId);
 } catch (error) { failures.push(`Codex 설치 목록 확인 실패: ${error.message}`); }
 
