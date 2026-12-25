@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""AI 슬롭 문구 검사기 — 제안서·발표자료·대본·영상 대본·화면 문구·작업 보고·일반 글·유튜브 댓글·이력서.
+"""한국어 AI 슬롭 문구 검사기 — 제안서·발표자료·대본·영상 대본·화면 문구·작업 보고·일반 글·유튜브 댓글·이력서.
 
     scan.py <파일·폴더 ...> [--genre 제안서|발표|대본|영상|화면|보고|글|댓글|이력서] [--level 보수|기본|적극]
             [--rule P1,P3] [--summary] [--json]
     scan.py gate <고치기 전> <고친 뒤> [--genre ...]
+    scan.py langs <문구 폴더·파일 ...>      언어별 문구 대조(langs.py)
 
-- 규칙 표는 아래 RULES. 설명은 references/rules.md(P·B·C)와 references/patterns.md(G).
+- 표현 검사는 한국어만 한다. 한글 문구가 없는 파일은 0건이 아니라 「검사 못 함」이다.
+- 규칙 표는 아래 RULES. 설명은 references/ko/rules.md(P·B·C)와 references/ko/patterns.md(G).
 - 잡히는 것은 「볼 곳」이지 판정이 아니다. 오탐은 에이전트가 rules.md 「오탐」으로 거른다.
-- 종료 코드: 0 = 🔴 없음 · 1 = 🔴 남음 · 2 = 검사하지 못한 파일이 있음(없는 파일·지원하지 않는 형식).
+- 종료 코드: 0 = 🔴 없음 · 1 = 🔴 남음 · 2 = 검사하지 못한 파일이 있음(없는 파일·지원하지 않는 형식·한글 문구 없음).
+  폴더를 훑다 만난 한글 없는 파일은 개수만 알리고 종료 코드에 넣지 않는다. 폴더 전체에 한글이 없으면 2다.
   2를 통과로 읽지 않는다. 판정되지 않은 상태다.
 - gate: 고치기 전·뒤를 대조한다. 숫자·단위·ID·버전이 하나라도 달라지거나, 🔴🟡 규칙이
   하나라도 늘면 종료 코드 1(고친 쪽이 틀린 것이다). 댓글은 날짜를 덜어내는 게 처방(C3)이라
@@ -21,6 +24,7 @@ import re
 import subprocess
 import sys
 
+import langs
 import readaloud
 
 GENRES = ('제안서', '발표', '대본', '영상', '화면', '보고', '글', '댓글', '이력서')
@@ -419,13 +423,16 @@ P16_FALLBACK = re.compile(
 
 
 def p16_label(text):
-    t = re.sub(r'^\s*[-*+]\s+', '', text.strip())
-    if not HANGUL.search(t) or len(t) > 16 or re.search(r'[.!?]$|니다|세요|\$\{', t):
+    """(글, 심각도). 짚인 표현 목록에 걸리면 🟡, 형태소 분석으로만 걸리면 ⚪(「받는 사람」 「듣는 언어」처럼 멀쩡한 이름표가 대부분이다)."""
+    label = re.sub(r'^\s*[-*+]\s+', '', text.strip())
+    # 값이 들어갈 자리는 예시 낱말로 채워 본다(「${l}로 통역되는 회의예요」)
+    t = re.sub(r'\$\{[^}]*\}', '예시', label)
+    if not HANGUL.search(label) or len(t) > 16 or re.search(r'[.!?]$|니다|세요', t):
         return None
     if re.fullmatch(r'\S+(?:하는|되는)\s+중', t):
         return None  # 「칠하는 중」 등 독립적인 진행 상태
     if P16_FALLBACK.search(t):
-        return t
+        return label, '🟡'
     kiwi = readaloud.tagger()
     if kiwi is None:
         return None
@@ -435,7 +442,7 @@ def p16_label(text):
         verb = tok.tag.startswith('VV') or tok.tag == 'XSV' or (tok.tag == 'VA' and tok.form == '고르')
         if verb and nxt.tag == 'ETM' and nxt.form in ('ᆫ', 'ㄴ', '은', '는', '던'):
             if any(x.tag.startswith('NN') for x in toks[i + 2:]):
-                return t
+                return label, '⚪'
     return None
 
 
@@ -519,9 +526,9 @@ def scan_file(path, genre, style=False, explicit=True):
                     hits.append((loc, level, rid, name, frag, s))
                 continue
             if rid == 'P16':
-                frag = p16_label(s)
-                if frag:
-                    hits.append((loc, level, rid, name, frag, s))
+                found = p16_label(s)
+                if found:
+                    hits.append((loc, found[1], rid, name, found[0], s))
                 continue
             if rid == 'P9':
                 for cell in (s.split('|') if '|' in s else (s,)):
@@ -637,6 +644,9 @@ def walk(paths):
             yield p, True
 
 
+NO_KOREAN = '한글 문구 없음. 표현 검사가 없는 언어이니 읽어서 본다'
+
+
 def loc_key(loc):
     return tuple(int(n) for n in re.findall(r'\d+', str(loc)))
 
@@ -647,6 +657,8 @@ def cmd_scan(args):
     total = collections.Counter()
     by_rule = collections.Counter()
     unscanned = []
+    no_korean = []
+    hidden = 0
     rows = []
     for path, explicit in walk(args.paths):
         if not os.path.isfile(path):
@@ -655,9 +667,16 @@ def cmd_scan(args):
         if not path.lower().endswith(SUPPORTED):
             unscanned.append((path, '지원하지 않는 형식'))
             continue
+        if not any(HANGUL.search(u[1]) for u in units(path)):
+            if explicit:
+                unscanned.append((path, NO_KOREAN))
+            else:
+                no_korean.append(path)
+            continue
         genre = args.genre or guess_genre(path)
-        hits = [h for h in scan_file(path, genre, args.style, explicit)
-                if RANK[h[1]] <= max_rank and (not only or h[2] in only)]
+        found = [h for h in scan_file(path, genre, args.style, explicit) if not only or h[2] in only]
+        hits = [h for h in found if RANK[h[1]] <= max_rank]
+        hidden += sum(h[2] == 'P16' for h in found) - sum(h[2] == 'P16' for h in hits)
         for h in hits:
             total[h[1]] += 1
             by_rule[(h[2], h[3], h[1])] += 1
@@ -669,6 +688,8 @@ def cmd_scan(args):
                        'hits': [{'loc': str(loc), 'sev': lv, 'rule': rid, 'name': name, 'match': frag, 'text': s.strip()}
                                 for loc, lv, rid, name, frag, s in hits]} for p, g, hits in rows],
             'unscanned': [{'path': p, 'reason': r} for p, r in unscanned],
+            'no_korean': no_korean,
+            'hidden_p16': hidden,
             'total': {k: total[k] for k in ('🔴', '🟡', '⚪')},
         }, ensure_ascii=False, indent=1))
     else:
@@ -687,11 +708,16 @@ def cmd_scan(args):
         for (rid, name, lv), n in sorted(by_rule.items(), key=lambda x: (RANK[x[0][2]], -x[1])):
             print(f'  {lv}  {rid:<6} {name:<16} {n}')
         print(f'\n합계  🔴{total["🔴"]}  🟡{total["🟡"]}  ⚪{total["⚪"]}  (검사한 파일 {len(rows)}개)')
+        if hidden:
+            print(f'P16 {hidden}건 더 있음(흔한 이름표일 수 있어 숨김, --level 적극 으로 본다)')
+        if no_korean:
+            print(f'한글 문구가 없어 검사하지 않은 파일 {len(no_korean)}개')
+        print('읽기 검토는 검사기가 하지 않는다. 읽지 않았으면 「검사기만 돌림」이라고 보고한다.')
         for p, r in unscanned:
             print(f'검사 못 함: {p} ({r})', file=sys.stderr)
     if unscanned or not rows:
         if not rows and not unscanned:
-            print('검사할 파일이 없다.', file=sys.stderr)
+            print(f'한글 문구가 있는 파일이 없다. {NO_KOREAN}' if no_korean else '검사할 파일이 없다.', file=sys.stderr)
         return 2
     return 1 if total['🔴'] else 0
 
@@ -703,8 +729,16 @@ FACT = re.compile(
     r'|\d[\d,]*(?:\.\d+)?\s*(?:%p|%|건|개|일|분|초|시간|명|곳|쪽|회|종|항목|만|억|천|원|mm|GB|MB|TB|배|단계|년|월|주|차|부|대|줄|자|pt|px)?')
 
 
+def has_korean(path):
+    return any(HANGUL.search(u[1]) for u in units(path))
+
+
 def facts(path):
-    text = ''.join(u[1] + '\n' for u in units(path))
+    if path.lower().endswith(('.json', '.ts', '.tsx', '.js', '.jsx')) and not has_korean(path):
+        # units 는 코드와 JSON에서 한글 문구만 뽑는다. 다른 언어는 문구 객체를 읽어 대조한다
+        text = '\n'.join(langs.read_catalog(path).values())
+    else:
+        text = ''.join(u[1] + '\n' for u in units(path))
     return collections.Counter(re.sub(r'\s+', '', m.group(0)).rstrip(',') for m in FACT.finditer(text))
 
 
@@ -730,7 +764,11 @@ def cmd_gate(args):
             return 2
     genre = args.genre or guess_genre(args.after)
     failed = False
-    a, b = facts(args.before), facts(args.after)
+    try:
+        a, b = facts(args.before), facts(args.after)
+    except ValueError as e:
+        print(f'대조하지 못했다: {e}', file=sys.stderr)
+        return 2
     if genre == '보고':
         a, b = fact_values(a), fact_values(b)
     lost, added = a - b, b - a
@@ -744,6 +782,9 @@ def cmd_gate(args):
             print('🔴 고친 뒤 새로 생긴 숫자·ID: ' + ', '.join(f'{k}×{v}' for k, v in sorted(added.items())))
     else:
         print('✅ 숫자·단위·ID·버전이 모두 같다.')
+    if not has_korean(args.before) and not has_korean(args.after):
+        print('표현 검사 없음(한글 문구가 없다). 숫자·ID만 대조했다.')
+        return 1 if failed else 0
     rb, ra = rule_counts(args.before, genre), rule_counts(args.after, genre)
     grew = {r: (rb[r], ra[r]) for r in ra if ra[r] > rb[r]}
     if grew:
@@ -755,13 +796,15 @@ def cmd_gate(args):
 
 
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] == 'langs':
+        return langs.main(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] in ('gate', 'facts'):
         ap = argparse.ArgumentParser(prog='scan.py gate')
         ap.add_argument('before')
         ap.add_argument('after')
         ap.add_argument('--genre', choices=GENRES)
         return cmd_gate(ap.parse_args(sys.argv[2:]))
-    ap = argparse.ArgumentParser(description='AI 슬롭 문구 검사')
+    ap = argparse.ArgumentParser(description='한국어 AI 슬롭 문구 검사')
     ap.add_argument('paths', nargs='+')
     ap.add_argument('--genre', choices=GENRES, help='장르(기본: 경로로 짐작)')
     ap.add_argument('--level', default='기본', choices=tuple(LEVELS), help='보수=🔴만 · 기본=🔴🟡 · 적극=⚪까지')

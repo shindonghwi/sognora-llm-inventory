@@ -1,11 +1,15 @@
-"""sg-ko-deslop 검사기 회귀 테스트 — python3 -m unittest discover -s <이 폴더> -p 'test_*.py'"""
+"""sg-lang-deslop 검사기 회귀 테스트 — python3 -m unittest discover -s <이 폴더> -p 'test_*.py'"""
 import collections
+import contextlib
+import io
 import json
 import os
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCAN = os.path.join(HERE, '..', 'scripts', 'scan.py')
@@ -13,8 +17,21 @@ CASES = os.path.join(HERE, 'fixtures', 'cases.json')
 RANK = {'🔴': 1, '🟡': 2, '⚪': 3}
 
 
+sys.path.insert(0, os.path.dirname(SCAN))
+import scan as scanner  # noqa: E402
+
+
 def run(*args):
-    return subprocess.run([sys.executable, SCAN, *args], capture_output=True, text=True)
+    """검사기를 이 프로세스에서 돌린다. 사례마다 새로 띄우면 형태소 분석기를 매번 읽어 몇 분이 걸린다.
+    명령줄 그대로의 동작은 -S로 띄우는 시험들과 CommandLine 이 본다."""
+    out, err = io.StringIO(), io.StringIO()
+    with mock.patch.object(sys, 'argv', ['scan.py', *map(str, args)]), \
+            contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            code = scanner.main()
+        except SystemExit as e:
+            code = e.code
+    return types.SimpleNamespace(returncode=code, stdout=out.getvalue(), stderr=err.getvalue())
 
 
 def write(tmp, name, text):
@@ -300,6 +317,106 @@ class CommentGate(unittest.TestCase):
 
     def test_other_genres_keep_the_strict_gate(self):
         self.assertEqual(self.gate('13상자를 보냈거든요\n', genre='영상').returncode, 1)
+
+
+class ScreenLabelSeverity(unittest.TestCase):
+    """P16: 짚인 표현 목록은 🟡, 형태소 분석으로만 걸린 이름표는 ⚪로 숨기고 개수를 알린다."""
+
+    def scan(self, texts, *options):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = write(tmp, 'ko.json', json.dumps(dict(enumerate(texts)), ensure_ascii=False))
+            return run(path, '--genre', '화면', '--rule', 'P16', *options)
+
+    @unittest.skipIf(scanner.readaloud.tagger() is None, 'kiwipiepy 없음')
+    def test_common_labels_are_hidden_but_counted(self):
+        texts = ['보이는 칩', '숨긴 칩', '없는 기록이에요', '받는 사람', '듣는 언어', '취소된 회의예요', '자리 비운 시간', '${l}로 통역되는 회의예요']
+        data = json.loads(self.scan(texts, '--json').stdout)
+        self.assertEqual([h['match'] for h in data['files'][0]['hits']], texts[:3])
+        self.assertEqual(data['hidden_p16'], 5)
+        self.assertIn('P16 5건 더 있음', self.scan(texts).stdout)
+        shown = json.loads(self.scan(texts, '--level', '적극', '--json').stdout)['files'][0]['hits']
+        self.assertEqual({h['match'] for h in shown}, set(texts))
+
+
+class OtherLanguages(unittest.TestCase):
+    def test_file_without_korean_is_not_a_pass(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            en = write(tmp, 'en.ts', "export const en = { a: 'Seamlessly join' }\n")
+            r = run(en, '--genre', '화면')
+            self.assertEqual(r.returncode, 2)
+            self.assertIn('한글 문구 없음', r.stderr)
+            self.assertEqual(run(tmp).returncode, 2)
+            write(tmp, 'ko.ts', "export const ko = { a: '바로 참여' }\n")
+            r = run(tmp)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn('검사하지 않은 파일 1개', r.stdout)
+
+    def test_scan_output_says_reading_is_separate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIn('읽기 검토', run(write(tmp, 'a.md', '본문입니다.\n')).stdout)
+
+    def test_gate_reads_numbers_in_other_languages(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            a = write(tmp, 'a.ts', "export const en = { a: 'Ends in 5 minutes' }\n")
+            b = write(tmp, 'b.ts', "export const en = { a: 'Closes in 5 minutes' }\n")
+            c = write(tmp, 'c.ts', "export const en = { a: 'Closes in 3 minutes' }\n")
+            d = write(tmp, 'd.tsx', '<p>Closes in 3 minutes</p>\n')
+            r = run('gate', a, b, '--genre', '화면')
+            self.assertEqual(r.returncode, 0, r.stdout)
+            self.assertIn('표현 검사 없음', r.stdout)
+            self.assertEqual(run('gate', a, c, '--genre', '화면').returncode, 1)
+            self.assertEqual(run('gate', a, d, '--genre', '화면').returncode, 2)
+
+
+class Languages(unittest.TestCase):
+    # 2026-12-26 Framiro 회의 화면에서 줄인 것. 끊긴 상대 칸(lost)이 언어마다 「연결 중」과 「다시 연결 중」으로 갈렸다
+    KO = "export const ko = { room: { lost: '연결 중', connecting: '입장하는 중', reconnecting: '다시 연결하고 있어요', ends: (n: string) => `${n} 님, 5분` } } as const\n"
+    EN = "// it's a comment\nexport const en: typeof ko = { room: { lost: 'Reconnecting', connecting: 'Joining', reconnecting: 'Reconnecting', ends: (n) => `${n}, 5 min` } }\n"
+    DE = "export const de = { room: { lost: 'Verbindung wird hergestellt', connecting: 'Verbindung wird hergestellt', reconnecting: 'Wird wiederhergestellt' } }\n"
+
+    def compare(self, files, *options, before=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, group in (('now', files), ('before', before or {})):
+                for rel, text in group.items():
+                    path = os.path.join(tmp, name, rel)
+                    os.makedirs(os.path.dirname(path), exist_ok=True)
+                    write(os.path.dirname(path), os.path.basename(path), text)
+            extra = ['--before', os.path.join(tmp, 'before')] if before else []
+            r = run('langs', os.path.join(tmp, 'now'), '--json', *extra, *options)
+            return r, json.loads(r.stdout) if r.stdout else None
+
+    def test_finds_key_read_differently(self):
+        r, data = self.compare({'ko.ts': self.KO, 'en.ts': self.EN, 'de.ts': self.DE})
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertEqual([f['key'] for f in data['found']], ['room.lost'])
+        self.assertEqual(data['texts']['room.lost']['ko'], '연결 중')
+        self.assertEqual(data['missing']['de'], ['room.ends'])
+
+    def test_fixing_one_language_flags_the_rest(self):
+        fixed = self.KO.replace("lost: '연결 중'", "lost: '다시 연결 중'")
+        r, data = self.compare({'ko.ts': fixed, 'en.ts': self.EN}, before={'ko.ts': self.KO, 'en.ts': self.EN})
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertEqual([(f['kind'], f['key'], f['note']) for f in data['found']],
+                         [('고친 언어와 안 고친 언어', 'room.lost', '고침 ko / 그대로 en')])
+
+    def test_json_folders_numbers_and_slots(self):
+        r, data = self.compare({'ko/room.json': '{"a": "5분 뒤 끝나요", "b": "{name} 참여"}',
+                                'en/room.json': '{"a": "Ends in 3 min", "b": "{user} joined"}'})
+        self.assertEqual([(f['kind'], f['key']) for f in data['found']], [('숫자가 다름', 'room.a'), ('들어갈 값이 다름', 'room.b')])
+
+    def test_same_meaning_is_quiet_and_bad_input_is_2(self):
+        self.assertEqual(self.compare({'ko.json': '{"a": "저장"}', 'en.json': '{"a": "Save"}'})[0].returncode, 0)
+        self.assertEqual(self.compare({'ko.json': '{"a": "저장"}'})[0].returncode, 2)
+        self.assertEqual(self.compare({'ko.json': '{"a": "저장"}', 'en.json': '{"a": "Save"}', 'de.json': '{'})[0].returncode, 2)
+
+
+class CommandLine(unittest.TestCase):
+    def test_runs_as_a_command(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r = subprocess.run([sys.executable, '-S', SCAN, write(tmp, 'a.md', '결론적으로 좋습니다.\n'), '--genre', '글'],
+                               capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn('읽기 검토', r.stdout)
 
 
 if __name__ == '__main__':

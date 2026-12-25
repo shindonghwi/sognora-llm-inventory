@@ -15,7 +15,7 @@ Needs kiwipiepy; without it prints '낭독 검토 건너뜀' and exits 2.
 """
 import collections, glob, json, os, re, sys
 HERE = os.path.dirname(os.path.abspath(__file__)); SIM = os.path.dirname(HERE); CORP = f'{SIM}/ref/njt/corpus'
-TABLE = os.path.join(HERE, '..', 'references', 'readaloud_table.json')           # corpus-derived thresholds and ending counts (rebuilt by --calibrate)
+TABLE = os.path.join(HERE, '..', 'references', 'ko', 'readaloud_table.json')           # corpus-derived thresholds and ending counts (rebuilt by --calibrate)
 PUNCT = {'SF', 'SP', 'SS', 'SSO', 'SSC', 'SE', 'SO', 'SW', 'SB'}
 NOUN = {'NNG', 'NNP', 'NNB', 'NR', 'SN', 'XSN', 'SL', 'SH'}
 WRITTEN = [r'하였', r'되었다', r'것이다', r'에 있어서', r'로 인해', r'에 의해', r'에 의하면', r'을 통하여', r'함으로써', r'바 있다', r'하는 바', r'그리하여', r'그러므로', r'따라서,', r'및 ']
